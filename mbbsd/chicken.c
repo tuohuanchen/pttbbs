@@ -59,10 +59,18 @@ static const short time_change[NUM_KINDS][MAX_CHANGE] =
 /* ---- MilkTea: MtBBS-App 丟球票 ----------------------------------------
  * 只有 MtBBS-App 連線才有票；一般 telnet / gateway 完全不受影響。
  * 票存在使用者家目錄的 chicken.ticket（key=value），不動 chicken_t。
- * 目前只記錄，不發錢（記錄句尾標「未發放」）。
+ *
+ * 「今日」版本（站長 2026-11-24 17:25 定）：
+ *   今日消費 spent_today：今天在 App 連線的養雞場花掉的錢（整天合計）
+ *   今日已賺 given_today：今天丟球實際入帳的錢（整天合計）
+ *   今日最高收益 ＝ 今日消費 ＋ Max；這次最高收益 ＝ 今日最高收益 - 今日已賺
+ * 這次最高收益 > 0 就可以玩；丟球收入真的入帳（pay(-n)）。
+ * 另有 chicken.log 記每日消費∕收入做保險。
  */
 #define FN_CHICKEN_TICKET   "chicken.ticket"
-#define CHICKEN_DAILY_QUOTA 100     /* 每天「超過支出」的淨賺上限 */
+#define CHICKEN_DAILY_QUOTA 100     /* 每日額度 Max 的預設值 */
+#define FN_CHICKEN_QUOTA    "etc/chicken.quota"  /* 內容只有一個數字＝每日額度 Max；沒有就用預設 */
+#define FN_CHICKEN_LOG      "chicken.log"        /* 使用者家目錄；每日消費∕收入，永不刪除 */
 #define TICKET_MAXVAL       100000  /* 單一次數的合理上限，防溢位 */
 
 enum { TK_NONE = 0, TK_OPEN, TK_USED, TK_VOID };
@@ -70,11 +78,12 @@ enum { TK_NONE = 0, TK_OPEN, TK_USED, TK_VOID };
 typedef struct {
     char    id[8];          /* 6 碼票號；空字串＝沒有票 */
     int     date;           /* YYYYMMDD（伺服器時間） */
-    int     quota_used;     /* 今天已用掉的 Quota（0..100） */
-    int     visit_spent;    /* 這次進場在 App 連線裡花的錢 */
+    int     spent_today;    /* 今日消費（App 連線，整天合計，含這一趟） */
+    int     given_today;    /* 今日已賺（丟球實給，整天合計） */
+    int     visit_spent;    /* 這一趟在 App 連線裡花的錢 */
     int     state;          /* TK_* */
     long    start, endgame, issued;
-    int     given;          /* 實給（目前不入帳） */
+    int     given;          /* 這一趟實給（已入帳） */
 } ticket_t;
 
 static ticket_t g_ticket;
@@ -98,10 +107,12 @@ ticket_save(void)
     fp = fopen(tmp, "w");
     if (!fp)
 	return;
-    fprintf(fp, "id=%s\ndate=%d\nquota_used=%d\nvisit_spent=%d\nstate=%s\n"
+    fprintf(fp, "id=%s\ndate=%d\nspent_today=%d\ngiven_today=%d\n"
+	    "visit_spent=%d\nstate=%s\n"
 	    "start=%ld\nendgame=%ld\nissued=%ld\ngiven=%d\n",
-	    g_ticket.id, g_ticket.date, g_ticket.quota_used,
-	    g_ticket.visit_spent, tk_state_name[g_ticket.state],
+	    g_ticket.id, g_ticket.date, g_ticket.spent_today,
+	    g_ticket.given_today, g_ticket.visit_spent,
+	    tk_state_name[g_ticket.state],
 	    g_ticket.start, g_ticket.endgame, g_ticket.issued, g_ticket.given);
     if (fclose(fp) == 0)
 	rename(tmp, fn);
@@ -109,28 +120,180 @@ ticket_save(void)
 	unlink(tmp);
 }
 
-/* 讀舊票只為了帶走「今天已用 Quota」；日期不同就歸零 */
+/* 每日額度 Max：etc/chicken.quota 只放一個數字；沒有檔案或內容不對就用預設。
+ * 站長要改額度（例如活動週）只要改這個檔，不用重編、不用重啟。 */
 static int
-ticket_load_quota(int today)
+quota_max(void)
+{
+    FILE *fp = fopen(FN_CHICKEN_QUOTA, "r");
+    int v = CHICKEN_DAILY_QUOTA;
+
+    if (fp) {
+	int x;
+	if (fscanf(fp, "%d", &x) == 1 && x >= 0 && x <= TICKET_MAXVAL)
+	    v = x;
+	fclose(fp);
+    }
+    return v;
+}
+
+static int
+today_ymd(void)
+{
+    struct tm tm;
+    time_t t = time(NULL);
+
+    localtime_r(&t, &tm);
+    return (tm.tm_year + 1900) * 10000 + (tm.tm_mon + 1) * 100 + tm.tm_mday;
+}
+
+/* 這次最高收益 ＝ 今日消費 ＋ Max - 今日已賺（不會小於 0） */
+static int
+ticket_remaining(void)
+{
+    long r = (long)g_ticket.spent_today + quota_max() - g_ticket.given_today;
+
+    return r > 0 ? (int)r : 0;
+}
+
+/* ---- chicken.log：雞場每日消費∕收入（保險用，永遠不刪） ----
+ * 使用者家目錄下一個文字檔：
+ *   total spent=累計消費 app_spent=累計App消費 income=累計收入
+ *   YYYYMMDD spent=當日消費 app_spent=當日App消費 income=當日收入 alert=0|1
+ * spent 是所有連線在養雞場花的錢；app_spent 只算 MtBBS-App 連線，
+ * 警報用 app_spent（跟「今日最高收益」同一個算法）。
+ * 每次更新整檔重寫（先寫暫存檔再換名）；舊的每日行原樣保留。
+ * 舊格式（沒有 app_spent）讀進來時，app_spent 當作等於 spent。 */
+typedef struct {
+    long    spent, app_spent, income;   /* 今天 */
+    int     alert;              /* 今天是否已經寫過「很奇怪」 */
+} clog_today_t;
+
+static int
+clog_parse_day(const char *line, int *date, long *sp, long *ap, long *in,
+	       int *al)
+{
+    if (sscanf(line, "%d spent=%ld app_spent=%ld income=%ld alert=%d",
+	       date, sp, ap, in, al) == 5)
+	return 1;
+    if (sscanf(line, "%d spent=%ld income=%ld alert=%d",
+	       date, sp, in, al) == 4) {
+	*ap = *sp;
+	return 1;
+    }
+    return 0;
+}
+
+static int
+clog_parse_total(const char *line, long *sp, long *ap, long *in)
+{
+    if (sscanf(line, "total spent=%ld app_spent=%ld income=%ld",
+	       sp, ap, in) == 3)
+	return 1;
+    if (sscanf(line, "total spent=%ld income=%ld", sp, in) == 2) {
+	*ap = *sp;
+	return 1;
+    }
+    return 0;
+}
+
+static void
+clog_update(int dspent, int dapp, int dincome, int set_alert,
+	    clog_today_t *out)
+{
+    char fn[PATHLEN], tmp[PATHLEN], line[200];
+    FILE *in, *fp;
+    long tsp = 0, tap = 0, tin = 0;
+    long dsp = 0, dap = 0, din = 0;
+    int today = today_ymd(), alert = 0, date;
+
+    setuserfile(fn, FN_CHICKEN_LOG);
+    in = fopen(fn, "r");
+    if (in) {
+	while (fgets(line, sizeof(line), in)) {
+	    long a, p, c;
+	    int al;
+	    if (clog_parse_total(line, &a, &p, &c)) {
+		tsp = a;
+		tap = p;
+		tin = c;
+	    } else if (clog_parse_day(line, &date, &a, &p, &c, &al) &&
+		       date == today) {
+		dsp = a;
+		dap = p;
+		din = c;
+		alert = al;
+	    }
+	}
+	fclose(in);
+    }
+
+    tsp += dspent;
+    tap += dapp;
+    tin += dincome;
+    dsp += dspent;
+    dap += dapp;
+    din += dincome;
+    if (set_alert)
+	alert = 1;
+
+    snprintf(tmp, sizeof(tmp), "%s.tmp", fn);
+    fp = fopen(tmp, "w");
+    if (fp) {
+	fprintf(fp, "total spent=%ld app_spent=%ld income=%ld\n",
+		tsp, tap, tin);
+	in = fopen(fn, "r");
+	if (in) {
+	    while (fgets(line, sizeof(line), in)) {
+		long a, p, c;
+		int al;
+		if (strncmp(line, "total ", 6) == 0)
+		    continue;
+		if (clog_parse_day(line, &date, &a, &p, &c, &al) &&
+		    date == today)
+		    continue;
+		fputs(line, fp);
+	    }
+	    fclose(in);
+	}
+	fprintf(fp, "%d spent=%ld app_spent=%ld income=%ld alert=%d\n",
+		today, dsp, dap, din, alert);
+	if (fclose(fp) == 0)
+	    rename(tmp, fn);
+	else
+	    unlink(tmp);
+    }
+    if (out) {
+	out->spent = dsp;
+	out->app_spent = dap;
+	out->income = din;
+	out->alert = alert;
+    }
+}
+
+/* 讀舊票只為了帶走「今日消費∕今日已賺」；日期不同就歸零 */
+static void
+ticket_load_day(int today, int *spent, int *given)
 {
     char fn[PATHLEN], line[128];
     FILE *fp;
-    int date = 0, used = 0;
+    int date = 0, sp = 0, gv = 0;
 
+    *spent = *given = 0;
     setuserfile(fn, FN_CHICKEN_TICKET);
     fp = fopen(fn, "r");
     if (!fp)
-	return 0;
+	return;
     while (fgets(line, sizeof(line), fp)) {
 	sscanf(line, "date=%d", &date);
-	sscanf(line, "quota_used=%d", &used);
+	sscanf(line, "spent_today=%d", &sp);
+	sscanf(line, "given_today=%d", &gv);
     }
     fclose(fp);
-    if (date != today || used < 0)
-	return 0;
-    if (used > CHICKEN_DAILY_QUOTA)
-	used = CHICKEN_DAILY_QUOTA;
-    return used;
+    if (date != today || sp < 0 || gv < 0)
+	return;
+    *spent = sp;
+    *given = gv;
 }
 
 /* 進養雞場：只有 App 連線發新票 */
@@ -138,7 +301,6 @@ static void
 ticket_issue(void)
 {
     static const char alpha[] = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
-    struct tm tm;
     time_t t = time(NULL);
     int i, today;
 
@@ -146,14 +308,13 @@ ticket_issue(void)
     if (mbbsd_login_source() != LOGIN_SRC_APP)
 	return;
 
-    localtime_r(&t, &tm);
-    today = (tm.tm_year + 1900) * 10000 + (tm.tm_mon + 1) * 100 + tm.tm_mday;
+    today = today_ymd();
     srandom((unsigned int)(t ^ (getpid() << 8)));
     for (i = 0; i < 6; i++)
 	g_ticket.id[i] = alpha[random() % (sizeof(alpha) - 1)];
     g_ticket.id[6] = 0;
     g_ticket.date = today;
-    g_ticket.quota_used = ticket_load_quota(today);
+    ticket_load_day(today, &g_ticket.spent_today, &g_ticket.given_today);
     g_ticket.state = TK_OPEN;
     ticket_save();
 }
@@ -169,14 +330,21 @@ ticket_finish(int state)
     g_ticket.id[0] = 0;     /* 離開後不再顯示、不再記支出 */
 }
 
-/* 只有 chicken.c 自己扣的錢才算「支出」；只算 App 連線 */
+/* 只有 chicken.c 自己扣的錢才算「消費」；今日消費只算 App 連線 */
 static int
 ch_pay(int money, const char *item)
 {
     int r = pay(money, "%s", item);
-    if (money > 0 && r != -1 && ticket_active()) {
-	g_ticket.visit_spent += money;
-	ticket_save();
+    if (money > 0 && r != -1) {
+	int app = ticket_active();
+
+	if (app) {
+	    g_ticket.visit_spent += money;
+	    if (g_ticket.spent_today <= 100000000)
+		g_ticket.spent_today += money;
+	    ticket_save();
+	}
+	clog_update(money, app ? money : 0, 0, 0, NULL);
     }
     return r;
 }
@@ -197,12 +365,13 @@ static void
 ticket_leave(const chicken_t *c)
 {
     char buf[80], dur[40], rid[16], safe[16];
-    int a, b2, cc, d, e, f, g, amt, calc, cap, give, n, i, j;
+    int a, b2, cc, d, e, f, g, amt, calc, remaining, give, n, i, j, qmax;
 
     if (!ticket_active())
 	return;
-    /* 這次沒花錢：App 不問丟球，票直接作廢 */
-    if (g_ticket.visit_spent <= 0) {
+    /* 這次最高收益是 0（今日已賺滿）：App 不問丟球，票直接作廢 */
+    remaining = ticket_remaining();
+    if (remaining <= 0) {
 	ticket_finish(TK_VOID);
 	return;
     }
@@ -274,22 +443,39 @@ ticket_leave(const chicken_t *c)
 	return;
     }
 
-    /* 本次最多可賺＝本次支出＋今天剩下的 Quota；超過的部分直接不給 */
-    cap = g_ticket.visit_spent + (CHICKEN_DAILY_QUOTA - g_ticket.quota_used);
-    give = calc > cap ? cap : calc;
+    /* 這次最多可賺＝今日消費＋Max-今日已賺；超過的部分直接不給 */
+    qmax = quota_max();
+    give = calc > remaining ? remaining : calc;
     g_ticket.given = give;
+    g_ticket.given_today += give;
     ticket_duration(dur, sizeof(dur), g_ticket.endgame - g_ticket.start);
-    if (calc > cap)
+
+    /* 先把票標成已用、今日已賺存檔，再入帳：中途出事最多少領，不會重複領 */
+    ticket_finish(TK_USED);
+    if (give > 0) {
+	clog_today_t ct;
+
+	pay(-give, "丟球獎金");
+	clog_update(0, 0, give, 0, &ct);
+	/* 保險：今天雞場收入不可能超過「今天 App 消費＋Max」 */
+	if (ct.income > ct.app_spent + qmax && !ct.alert) {
+	    clog_update(0, 0, 0, 1, &ct);
+	    log_filef(CHICKENLOG, LOG_CREAT,
+		      "今日 %s 的%s (%s) 很奇怪，收入 %ld 元 > 遊戲消費 %ld 元+Max %d 元，請檢查該恐龍是否有問題\n",
+		      cuser.userid, chicken_type[(int)c->type], c->name,
+		      ct.income, ct.app_spent, qmax);
+	}
+    }
+    if (calc > remaining)
 	log_filef(CHICKENLOG, LOG_CREAT,
-		  "%s 的%s %s 玩球 %s，等級次數算出 %d，數字正確，實給 %d (未發放)\n",
+		  "%s 的%s %s 玩球 %s，等級次數算出 %d，數字正確，實給 %d\n",
 		  cuser.userid, chicken_type[(int)c->type], c->name,
 		  dur, calc, give);
     else
 	log_filef(CHICKENLOG, LOG_CREAT,
-		  "%s 的%s %s 玩球 %s，得到 %d 元，其中直球 Excellent %d 個、曲球 Excellent %d 個 (未發放)\n",
+		  "%s 的%s %s 玩球 %s，得到 %d 元，其中直球 Excellent %d 個、曲球 Excellent %d 個\n",
 		  cuser.userid, chicken_type[(int)c->type], c->name,
 		  dur, give, cc, f);
-    ticket_finish(TK_USED);
 }
 /* ---- end MtBBS-App 丟球票 ---- */
 
@@ -352,45 +538,65 @@ free_live_chicken(chicken_t *p)
     munmap(p, sizeof(chicken_t));
 }
 
-/* MilkTea: remember the pet as the owner last saw it (called when leaving). */
+static int deadtype(const chicken_t *thechicken, chicken_t *mychicken);
+
+/* MilkTea: remember the pet as the owner last saw it.
+ * Called each time a living pet is shown, and when leaving, so a kick or a
+ * dropped line still leaves the latest living state behind. Only a living
+ * pet is ever saved. Written to a temp file and renamed, so a kill in the
+ * middle never leaves a broken or empty snapshot. */
 static void
 save_last_seen(const char *uid, const chicken_t *c)
 {
-    char fn[PATHLEN];
+    char fn[PATHLEN], tmp[PATHLEN];
     int fd;
 
     if (!uid || !uid[0] || !c || !c->name[0]) return;
+    if (deadtype(c, NULL)) return;	// dying values are never "last seen"
     sethomefile(fn, uid, FN_CHICKEN_LAST);
-    fd = open(fn, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    snprintf(tmp, sizeof(tmp), "%s.%d", fn, (int)getpid());
+    fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) return;
     if (write(fd, c, sizeof(chicken_t)) != (ssize_t)sizeof(chicken_t)) {
-	// partial write: drop it so a broken snapshot is never restored
 	close(fd);
-	unlink(fn);
+	unlink(tmp);
 	return;
     }
     close(fd);
+    if (rename(tmp, fn) < 0)
+	unlink(tmp);
+}
+
+/* MilkTea: read the last-seen snapshot into *out.
+ * Only if it is a living pet and the same pet (same birth time) as *cur. */
+static int
+load_last_seen(const char *uid, const chicken_t *cur, chicken_t *out)
+{
+    char fn[PATHLEN];
+    chicken_t last;
+    int fd, ok = 0;
+
+    if (!uid || !uid[0] || !cur || !out) return 0;
+    sethomefile(fn, uid, FN_CHICKEN_LAST);
+    fd = open(fn, O_RDONLY);
+    if (fd < 0) return 0;
+    if (read(fd, &last, sizeof(last)) == (ssize_t)sizeof(last) &&
+	last.name[0] && last.cbirth == cur->cbirth &&
+	!deadtype(&last, NULL))
+	ok = 1;
+    close(fd);
+    if (!ok) return 0;
+    memcpy(out, &last, sizeof(chicken_t));
+    return 1;
 }
 
 /* MilkTea: put the last-seen snapshot back. Returns 1 if restored. */
 static int
 restore_last_seen(const char *uid, chicken_t *cur)
 {
-    char fn[PATHLEN];
     chicken_t last;
-    int fd, ok = 0;
 
-    if (!uid || !uid[0] || !cur) return 0;
-    sethomefile(fn, uid, FN_CHICKEN_LAST);
-    fd = open(fn, O_RDONLY);
-    if (fd < 0) return 0;
-    // must be a living pet, and the same pet (same birth time) as the dead one
-    if (read(fd, &last, sizeof(last)) == (ssize_t)sizeof(last) &&
-	last.name[0] && last.cbirth == cur->cbirth)
-	ok = 1;
-    close(fd);
-    if (!ok) return 0;
-
+    if (!load_last_seen(uid, cur, &last)) return 0;
     last.lastvisit = now;	// no penalty for the time spent dead
     memcpy(cur, &last, sizeof(chicken_t));
     return 1;
@@ -784,6 +990,12 @@ ch_kill(chicken_t *mychicken)
 		 ANSI_RESET "宰了 於 %s\n", cuser.userid, mychicken->name,
 		 chicken_type[(int)mychicken->type], Cdate(&now));
 	mychicken->name[0] = 0;
+	// MilkTea: abandoned is gone for good; drop the last-seen snapshot
+	{
+	    char fn[PATHLEN];
+	    sethomefile(fn, cuser.userid, FN_CHICKEN_LAST);
+	    unlink(fn);
+	}
     }
 }
 
@@ -1058,15 +1270,25 @@ static int
 select_menu(int age GCC_UNUSED, chicken_t *mychicken)
 {
     char            ch;
+    char            moneystr[128];
 
     reload_money();
     move(19, 0);
 
-    vbarf(ANSI_COLOR(44;37) " " MONEYNAME ":" ANSI_COLOR(33) " %-10d"
+    /* 米幣後面的「今日 消費 S 已賺 G/最高 M」只給 MtBBS-App 看；其他連線畫面不變 */
+    if (ticket_active())
+	snprintf(moneystr, sizeof(moneystr),
+		 "%d  " ANSI_COLOR(36) "今日 消費 %d 已賺 %d/最高 %d" ANSI_COLOR(33),
+		 cuser.money, g_ticket.spent_today, g_ticket.given_today,
+		 g_ticket.spent_today + quota_max());
+    else
+	snprintf(moneystr, sizeof(moneystr), "%-10d", cuser.money);
+
+    vbarf(ANSI_COLOR(44;37) " " MONEYNAME ":" ANSI_COLOR(33) " %s"
 #ifdef HAVE_CHICKEN_CS
           ANSI_COLOR(37) "  常識點數 :" ANSI_COLOR(33) " %-10d"
 #endif
-          , cuser.money
+          , moneystr
 #ifdef HAVE_CHICKEN_CS
           , mychicken->commonsense
 #endif
@@ -1312,6 +1534,33 @@ chicken_god_rescue(int cause, const chicken_t *safe, chicken_t *mychicken)
     return 1;
 }
 
+/* MilkTea: SYSOP / retired SYSOP whose pet is already dead when entering
+ * (e.g. the line dropped at the rescue question last time): bring it back
+ * from chicken.last. Returns 1 if restored, 0 to go on with the normal flow. */
+static int
+chicken_god_restore(chicken_t *mychicken)
+{
+    chicken_t last;
+    int ans;
+
+    if (!load_last_seen(cuser.userid, mychicken, &last))
+	return 0;
+    ans = vans("寵物已經死了，你要動用大神的能力，讓牠回到上次見面的樣子嗎 [Y/n]");
+    if (ans == 'n' || ans == 'N')
+	return 0;
+
+    log_filef(CHICKENLOG, LOG_CREAT,
+	      ANSI_COLOR(31) "%s" ANSI_RESET " 動用大神的能力救回了 "
+	      ANSI_COLOR(33) "%s" ANSI_COLOR(32) " %s " ANSI_RESET
+	      "(進場時已死) 於 %s\n", cuser.userid, last.name,
+	      chicken_type[(int)last.type], Cdate(&now));
+
+    last.lastvisit = now;	// no penalty for the time spent dead
+    memcpy(mychicken, &last, sizeof(chicken_t));
+    vmsg("大神出手，牠已回到你上次看到的樣子");
+    return 1;
+}
+
 #define lockreturn0(unmode, state) if(lockutmpmode(unmode, state)) return 0
 
 int
@@ -1325,10 +1574,13 @@ chicken_main(void)
     ticket_issue();
     mychicken = load_live_chicken(cuser.userid);
     debug_timediff(mychicken);
+    sysop_rescue = HasUserPerm(PERM_SYSOP | PERM_OLDSYSOP);
     if (mychicken && !mychicken->name[0])
     {
-	// possible for recovery
-	recover_chicken(mychicken);
+	// MilkTea: SYSOP / retired SYSOP first: back to the last seen state
+	if (!(sysop_rescue && chicken_god_restore(mychicken)))
+	    // possible for recovery
+	    recover_chicken(mychicken);
     }
     if (!mychicken || !mychicken->name[0])
     {
@@ -1353,10 +1605,14 @@ chicken_main(void)
     // MilkTea: for SYSOP / retired SYSOP keep "safe" = the last state seen
     // alive (before the first time_diff, and again after each screen is
     // shown, i.e. before each action). A death is undone by going back to it.
-    sysop_rescue = HasUserPerm(PERM_SYSOP | PERM_OLDSYSOP);
-    if (sysop_rescue && deadtype(mychicken, NULL) == DEADTYPE_NOTYET) {
-	memcpy(&safe, mychicken, sizeof(chicken_t));
-	has_safe = 1;
+    // If the pet is already dying on entry (the line dropped at the rescue
+    // question last time), "safe" comes from chicken.last instead.
+    if (sysop_rescue) {
+	if (deadtype(mychicken, NULL) == DEADTYPE_NOTYET) {
+	    memcpy(&safe, mychicken, sizeof(chicken_t));
+	    has_safe = 1;
+	} else if (load_last_seen(cuser.userid, mychicken, &safe))
+	    has_safe = 1;
     }
     do {
 	time_diff(mychicken);
@@ -1367,9 +1623,13 @@ chicken_main(void)
 	} else if (isdeath(mychicken, mychicken))
 	    break;
 	show_chicken_data(mychicken);
-	if (sysop_rescue && deadtype(mychicken, NULL) == DEADTYPE_NOTYET) {
-	    memcpy(&safe, mychicken, sizeof(chicken_t));
-	    has_safe = 1;
+	if (deadtype(mychicken, NULL) == DEADTYPE_NOTYET) {
+	    // MilkTea: what the owner just saw; kept even if the line drops
+	    save_last_seen(cuser.userid, mychicken);
+	    if (sysop_rescue) {
+		memcpy(&safe, mychicken, sizeof(chicken_t));
+		has_safe = 1;
+	    }
 	}
     } while (select_menu(age, mychicken));
     // MilkTea: leaving while alive -> remember how the owner last saw it
