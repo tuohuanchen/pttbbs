@@ -61,7 +61,8 @@ static const short time_change[NUM_KINDS][MAX_CHANGE] =
  * 票存在使用者家目錄的 chicken.ticket（key=value），不動 chicken_t。
  *
  * 「今日」版本（站長 2026-11-24 17:25 定）：
- *   今日消費 spent_today：今天在 App 連線的養雞場花掉的錢（整天合計）
+ *   今日消費 spent_today：今天在養雞場花掉的錢，不分連線來源（整天合計；
+ *     2026-12-08 站長定：telnet、gateway、App 以及未來任何連線都算，來源是 chicken.log 的 spent）
  *   今日已賺 given_today：今天丟球實際入帳的錢（整天合計）
  *   今日最高收益 ＝ 今日消費 ＋ Max；這次最高收益 ＝ 今日最高收益 - 今日已賺
  * 這次最高收益 > 0 就可以玩；丟球收入真的入帳（pay(-n)）。
@@ -78,7 +79,7 @@ enum { TK_NONE = 0, TK_OPEN, TK_USED, TK_VOID };
 typedef struct {
     char    id[8];          /* 6 碼票號；空字串＝沒有票 */
     int     date;           /* YYYYMMDD（伺服器時間） */
-    int     spent_today;    /* 今日消費（App 連線，整天合計，含這一趟） */
+    int     spent_today;    /* 今日消費（不分連線來源，整天合計，含這一趟） */
     int     given_today;    /* 今日已賺（丟球實給，整天合計） */
     int     visit_spent;    /* 這一趟在 App 連線裡花的錢 */
     int     state;          /* TK_* */
@@ -160,8 +161,8 @@ ticket_remaining(void)
  * 使用者家目錄下一個文字檔：
  *   total spent=累計消費 app_spent=累計App消費 income=累計收入
  *   YYYYMMDD spent=當日消費 app_spent=當日App消費 income=當日收入 alert=0|1
- * spent 是所有連線在養雞場花的錢；app_spent 只算 MtBBS-App 連線，
- * 警報用 app_spent（跟「今日最高收益」同一個算法）。
+ * spent 是所有連線在養雞場花的錢，也就是「今日消費」，額度與警報都用它；
+ * app_spent 只算 MtBBS-App 連線，現在只留當統計。
  * 每次更新整檔重寫（先寫暫存檔再換名）；舊的每日行原樣保留。
  * 舊格式（沒有 app_spent）讀進來時，app_spent 當作等於 spent。 */
 typedef struct {
@@ -195,6 +196,31 @@ clog_parse_total(const char *line, long *sp, long *ap, long *in)
 	return 1;
     }
     return 0;
+}
+
+/* 唯讀：今天的消費與收入（不改檔）；沒有記錄就全是 0 */
+static void
+clog_read_today(clog_today_t *out)
+{
+    char fn[PATHLEN], line[200];
+    FILE *in;
+    int today = today_ymd(), date, al;
+    long a, p, c;
+
+    memset(out, 0, sizeof(*out));
+    setuserfile(fn, FN_CHICKEN_LOG);
+    in = fopen(fn, "r");
+    if (!in)
+	return;
+    while (fgets(line, sizeof(line), in)) {
+	if (clog_parse_day(line, &date, &a, &p, &c, &al) && date == today) {
+	    out->spent = a;
+	    out->app_spent = p;
+	    out->income = c;
+	    out->alert = al;
+	}
+    }
+    fclose(in);
 }
 
 static void
@@ -296,6 +322,19 @@ ticket_load_day(int today, int *spent, int *given)
     *given = gv;
 }
 
+/* 今日消費以 chicken.log 為準（所有連線都記在那裡）；只增不減 */
+static void
+ticket_sync_spent(void)
+{
+    clog_today_t ct;
+
+    clog_read_today(&ct);
+    if (ct.spent > 1000000000L)
+	ct.spent = 1000000000L;
+    if ((int)ct.spent > g_ticket.spent_today)
+	g_ticket.spent_today = (int)ct.spent;
+}
+
 /* 進養雞場：只有 App 連線發新票 */
 static void
 ticket_issue(void)
@@ -315,6 +354,7 @@ ticket_issue(void)
     g_ticket.id[6] = 0;
     g_ticket.date = today;
     ticket_load_day(today, &g_ticket.spent_today, &g_ticket.given_today);
+    ticket_sync_spent();    /* 今日消費：不分來源，以 chicken.log 為準 */
     g_ticket.state = TK_OPEN;
     ticket_save();
 }
@@ -330,21 +370,28 @@ ticket_finish(int state)
     g_ticket.id[0] = 0;     /* 離開後不再顯示、不再記支出 */
 }
 
-/* 只有 chicken.c 自己扣的錢才算「消費」；今日消費只算 App 連線 */
+/* 只有 chicken.c 自己扣的錢才算「消費」；今日消費不分連線來源都累積 */
 static int
 ch_pay(int money, const char *item)
 {
     int r = pay(money, "%s", item);
     if (money > 0 && r != -1) {
 	int app = ticket_active();
+	clog_today_t ct;
 
+	clog_update(money, app ? money : 0, 0, 0, &ct);
 	if (app) {
+	    long sp = (long)g_ticket.spent_today + money;
+
 	    g_ticket.visit_spent += money;
-	    if (g_ticket.spent_today <= 100000000)
-		g_ticket.spent_today += money;
+	    /* 以 chicken.log 的今日消費為準；寫檔失敗時退回自己加 */
+	    if (ct.spent > sp)
+		sp = ct.spent;
+	    if (sp > 1000000000L)
+		sp = 1000000000L;
+	    g_ticket.spent_today = (int)sp;
 	    ticket_save();
 	}
-	clog_update(money, app ? money : 0, 0, 0, NULL);
     }
     return r;
 }
@@ -370,6 +417,7 @@ ticket_leave(const chicken_t *c)
     if (!ticket_active())
 	return;
     /* 這次最高收益是 0（今日已賺滿）：App 不問丟球，票直接作廢 */
+    ticket_sync_spent();    /* 期間若別條連線也花了錢，一起算 */
     remaining = ticket_remaining();
     if (remaining <= 0) {
 	ticket_finish(TK_VOID);
@@ -457,13 +505,13 @@ ticket_leave(const chicken_t *c)
 
 	pay(-give, "丟球獎金");
 	clog_update(0, 0, give, 0, &ct);
-	/* 保險：今天雞場收入不可能超過「今天 App 消費＋Max」 */
-	if (ct.income > ct.app_spent + qmax && !ct.alert) {
+	/* 保險：今天雞場收入不可能超過「今天消費（不分來源）＋Max」 */
+	if (ct.income > ct.spent + qmax && !ct.alert) {
 	    clog_update(0, 0, 0, 1, &ct);
 	    log_filef(CHICKENLOG, LOG_CREAT,
 		      "今日 %s 的%s (%s) 很奇怪，收入 %ld 元 > 遊戲消費 %ld 元+Max %d 元，請檢查該恐龍是否有問題\n",
 		      cuser.userid, chicken_type[(int)c->type], c->name,
-		      ct.income, ct.app_spent, qmax);
+		      ct.income, ct.spent, qmax);
 	}
     }
     if (calc > remaining)
