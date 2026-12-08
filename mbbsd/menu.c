@@ -1027,6 +1027,8 @@ static const commands_t playlist[] = {
     {ticket_main, PERM_LOGINOK,
                              "Gamble      ¡i " BBSMNAME2 "±m¨é   ¡j"},
     {chessroom, PERM_LOGINOK,"BChess      ¡i " BBSMNAME2 "´Ñ°|   ¡j"},
+    {mtbbfarm_main, PERM_SYSOP,
+			     "Farm        ¡i " BBSMNAME2 "¹A³õ   ¡j"},
     {NULL, 0, NULL}
 };
 

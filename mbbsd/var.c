@@ -308,7 +308,7 @@ char           * const ModeTypeTable[] = {
     "黑白棋",			/* REVERSI */
     "BBS-Lua",			/* UMODE_BBSLUA */
     "播放動畫",			/* UMODE_ASCIIMOVIE */
-    "",
+    BBSMNAME2 "農場",		/* MTBBFARM */
     "",
     "", // 90
     "",

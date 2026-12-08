@@ -207,6 +207,7 @@ ChessInfo* chc_replay(FILE* fp);
 
 /* chicken */
 int chicken_main(void);
+int mtbbfarm_main(void);
 void chicken_query(const char *userid);
 void chicken_toggle_death(const char *uid);
 
