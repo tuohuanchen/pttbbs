@@ -103,13 +103,6 @@ int u_cancelbadpost(void)
        return 0;
    }
 
-   // early check for race condition
-   // XXX 由於帳號API已同步化 (pwcuAPI*) 所以這個 check 可有可無
-   if(search_ulistn(usernum,2)) {
-       vmsg("請登出其他視窗, 否則不受理.");
-       return 0;
-   }
-
    // XXX reload account here? (also simply optional)
    pwcuReload();
    prev = cuser.badpost; // since we reloaded, update cache again.
