@@ -360,6 +360,7 @@ int  vkey_detach(void);      // detach any additional fd and return previous att
 int  vkey_is_full(void);     // test if input buffer is full
 void vkey_purge(void);		// discard clear all data in input buffer
 int  vkey_prefetch(int timeout);// try to fetch data from fd to buffer unless timeout
+int  vkey_inject(const char *s, size_t len); // put keys into input buffer as if typed (milktea)
 int  vkey_is_prefetched(char c);// check if c (in raw data form) is already in prefetched buffer
 /////////////////////////////////////////////////////////////////////////////
 #ifdef  EXP_NIOS
@@ -771,6 +772,7 @@ void showplans_userec(userec_t *u);
 int u_loginview(void);
 int u_ansi(void);
 int u_editplan(void);
+int u_birthday(void);
 int u_editsig(void);
 int u_cloak(void);
 int u_list(void);

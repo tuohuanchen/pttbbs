@@ -1518,6 +1518,79 @@ u_editplan(void)
     return 0;
 }
 
+/* milktea: 家庭生日檔 .birthday
+ * 格式: #ID(名稱), YYYY, MM, DD, HH, M/F (名稱、HH、M/F 可不填), 一行一筆, # 開頭是說明.
+ * 檔案不存在時先產生範例, 第二行帶入自己的帳號, 游標停在行尾;
+ * 不存檔就不留檔; 存檔後若沒有任何一行有年份, 就把檔案刪掉.
+ */
+#define FN_BIRTHDAY ".birthday"
+
+static int
+birthday_has_data(const char *fpath)
+{
+    FILE *fp = fopen(fpath, "r");
+    char line[256];
+    int found = 0;
+
+    if (!fp)
+        return 0;
+    while (!found && fgets(line, sizeof(line), fp)) {
+        char *p = line, *c;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == '#' || *p == '\0' || *p == '\n' || *p == '\r')
+            continue;
+        if (!(c = strchr(p, ',')))
+            continue;
+        c++;
+        while (*c == ' ' || *c == '\t')
+            c++;
+        if (isdigit((unsigned char)*c))
+            found = 1;
+    }
+    fclose(fp);
+    return found;
+}
+
+int
+u_birthday(void)
+{
+    char fpath[PATHLEN];
+    int created = 0, aborted;
+
+    setuserfile(fpath, FN_BIRTHDAY);
+
+    if (dashs(fpath) <= 0) {
+        FILE *fp = fopen(fpath, "w");
+        if (!fp) {
+            vmsg("無法建立家庭生日檔");
+            return 0;
+        }
+        fprintf(fp, "#ID(名稱), YYYY, MM, DD, HH, M/F (名稱、HH、M/F 可不填)\n%s, ", cuser.userid);
+        fclose(fp);
+        created = 1;
+        /* 游標: 到檔尾 (Ctrl-T 停在行首) 再到行尾 (Ctrl-E) */
+        vkey_inject("\x14\x05", 2);
+    }
+
+    setutmpmode(EDITPLAN);
+    aborted = veditfile(fpath);
+
+    if (aborted == EDIT_ABORTED) {
+        if (created)
+            unlink(fpath);
+        return 0;
+    }
+
+    if (!birthday_has_data(fpath)) {
+        unlink(fpath);
+        vmsg("沒有任何生日資料，已刪除家庭生日檔");
+    } else {
+        vmsg("家庭生日更新完畢");
+    }
+    return 0;
+}
+
 /* 列出所有註冊使用者 */
 struct ListAllUsetCtx {
     int usercounter;

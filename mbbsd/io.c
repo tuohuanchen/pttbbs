@@ -688,6 +688,15 @@ vkey_prefetch(int timeout) {
     return num_in_buf() > 0;
 }
 
+/* milktea: put keys into the input buffer as if the user typed them.
+ * Used to place the editor cursor (e.g. Ctrl-T then Ctrl-E). */
+int
+vkey_inject(const char *s, size_t len) {
+    if (!s || !len || vbuf_space(pvin) < len)
+        return 0;
+    return vbuf_putblk(pvin, s, len);
+}
+
 int
 vkey_is_prefetched(char c) {
     // only ^x keys are safe to be detected.
