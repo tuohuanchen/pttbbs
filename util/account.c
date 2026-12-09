@@ -214,6 +214,21 @@ output_today(struct tm *ptime, int *act, int peak_hour_login, int day_login)
     return 0;
 }
 
+/* MilkTea: SHM->number is the number of slots in .PASSWDS (empty and
+ * deleted ones included), not the number of accounts. Count real userids. */
+static int
+count_registered(void)
+{
+    int i, n = 0, total = SHM->number;
+
+    if (total > MAX_USERS)
+	total = MAX_USERS;
+    for (i = 0; i < total; i++)
+	if (SHM->userid[i][0] && is_validuserid(SHM->userid[i]))
+	    n++;
+    return n;
+}
+
 static int
 update_history(struct tm *ptime, int peak_hour, int peak_hour_login, int day_login)
 {
@@ -261,11 +276,12 @@ update_history(struct tm *ptime, int peak_hour, int peak_hour_login, int day_log
 		    ptime->tm_mon + 1, ptime->tm_mday, ptime->tm_year % 100, day_login);
 	    max_day_login = day_login;
 	}
-	if (SHM->number > max_reg + max_reg / 10) {
+	int registered = count_registered();
+	if (registered > max_reg + max_reg / 10) {
 	    fprintf(fp1, "★ 【%02d/%02d/%02d】      "
 		    ANSI_COLOR(1;32) "總註冊人數" ANSI_RESET "提升到 " ANSI_COLOR(1;31) "%d" ANSI_RESET " 人\n",
-		    ptime->tm_mon + 1, ptime->tm_mday, ptime->tm_year % 100, SHM->number);
-	    max_reg = SHM->number;
+		    ptime->tm_mon + 1, ptime->tm_mday, ptime->tm_year % 100, registered);
+	    max_reg = registered;
 	}
     }
 
@@ -273,7 +289,7 @@ update_history(struct tm *ptime, int peak_hour, int peak_hour_login, int day_log
 
 out:
     rewind(fp);
-    fprintf(fp, "%d %d %d %d", max_day_login, max_hour_login, max_reg, peak_online);
+    fprintf(fp, "%d %d %d %d", max_day_login, max_hour_login, max_reg, max_online);
     fclose(fp);
 
     return 0;
