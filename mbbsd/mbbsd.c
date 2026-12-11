@@ -1105,13 +1105,13 @@ check_bad_clients(void) {
 // count logins by source in the user's .milktea (key=value, one line per key)
 static void milktea_count_login(void)
 {
-    static const char *names[] = { "unknown", "telnet", "gateway", "app" };
+    static const char *names[] = { "unknown", "telnet", "gateway", "app", "ricashome" };
     char fn[PATHLEN], key[32], line[96], *buf, *p, *q;
     int src = login_source, fd, n, klen, found = 0;
     long cnt = 0;
     size_t total = 0, cap = 2048;
 
-    if (src < 0 || src > 3)
+    if (src < 0 || src > 4)
 	src = 0;
     snprintf(key, sizeof(key), "login.%s=", names[src]);
     klen = strlen(key);

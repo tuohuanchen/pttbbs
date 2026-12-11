@@ -622,6 +622,8 @@ classify_client_ttype(const char *s, int len)
         return LOGIN_SRC_APP;
     if (len >= 13 && strncasecmp(s, "MtBBS-Gateway", 13) == 0)
         return LOGIN_SRC_GATEWAY;
+    if (len >= 15 && strncasecmp(s, "MtBBS-RicasHome", 15) == 0)
+        return LOGIN_SRC_RICASHOME;
     return LOGIN_SRC_TELNET;
 }
 

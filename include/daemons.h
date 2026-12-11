@@ -90,6 +90,7 @@ enum {
     LOGIN_SRC_TELNET  = 1,  // any other terminal type
     LOGIN_SRC_GATEWAY = 2,  // "MtBBS-Gateway"
     LOGIN_SRC_APP     = 3,  // "MtBBS-App"
+    LOGIN_SRC_RICASHOME = 4,  // "MtBBS-RicasHome" (www home page register/login)
 };
 
 typedef struct conn_data
