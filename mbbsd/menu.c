@@ -837,7 +837,7 @@ static const commands_t userlist[] = {
     {u_myfiles,	    PERM_LOGINOK,   "My Files      【個人檔案】 (名片,簽名檔...)"},
     {u_mylogs,	    PERM_LOGINOK,   "LMy Logs      【個人記錄】 (最近上線...)"},
     {u_birthday,    PERM_LOGINOK,   "Happy B'Day   【個人檔案】 (家庭生日管理)"},
-    {u_specialday,  PERM_LOGINOK,   "SSpecial Day   【個人檔案】 (特別節日管理)"},
+    {u_specialday,  PERM_LOGINOK,   "Special Day   【個人檔案】 (特別節日管理)"},
     {u_register,    PERM_BASIC,     "Register      新增帳號認證"},
 #ifdef ASSESS
     {u_cancelbadpost,PERM_LOGINOK,  "Bye BadPost   申請刪除退文"},
