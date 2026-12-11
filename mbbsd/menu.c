@@ -294,10 +294,14 @@ show_status(void)
 {
     int i;
     struct tm      ptime;
+    const char     *today_text;
     char           *myweek = "天一二三四五六";
 
     localtime4_r(&now, &ptime);
     i = ptime.tm_wday << 1;
+    today_text = specialday_today();
+    if (!today_text)
+	today_text = SHM->today_is;
     move(b_lines, 0);
     vbarf(ANSI_COLOR(34;46) "[%d/%d 星期%c%c %d:%02d]"
 	  ANSI_COLOR(1;33;45) "%-14s"
@@ -305,7 +309,7 @@ show_status(void)
 	  "%d" ANSI_COLOR(30) "人, 我是" ANSI_COLOR(31) "%s"
 	  ANSI_COLOR(30) "\t[呼叫器]" ANSI_COLOR(31) "%s ",
 	  ptime.tm_mon + 1, ptime.tm_mday, myweek[i], myweek[i + 1],
-	  ptime.tm_hour, ptime.tm_min, SHM->today_is,
+	  ptime.tm_hour, ptime.tm_min, today_text,
 	  SHM->UTMPnumber, cuser.userid,
 	  str_pager_modes[currutmp->pager % PAGER_MODES]);
 }
@@ -833,6 +837,7 @@ static const commands_t userlist[] = {
     {u_myfiles,	    PERM_LOGINOK,   "My Files      【個人檔案】 (名片,簽名檔...)"},
     {u_mylogs,	    PERM_LOGINOK,   "LMy Logs      【個人記錄】 (最近上線...)"},
     {u_birthday,    PERM_LOGINOK,   "Happy B'Day   【個人檔案】 (家庭生日管理)"},
+    {u_specialday,  PERM_LOGINOK,   "SSpecial Day   【個人檔案】 (特別節日管理)"},
     {u_register,    PERM_BASIC,     "Register      新增帳號認證"},
 #ifdef ASSESS
     {u_cancelbadpost,PERM_LOGINOK,  "Bye BadPost   申請刪除退文"},

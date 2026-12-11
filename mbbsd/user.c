@@ -1591,6 +1591,166 @@ u_birthday(void)
     return 0;
 }
 
+/* ---- .specialday : personal special days, shown in the purple status area ---- */
+#define FN_SPECIALDAY	".specialday"
+
+static int specialday_cache_key = -1;
+
+/*
+ * Line format:  name, YYYY, MM, DD, L
+ *   YYYY: "*" = every year, "(2026)" = only that year, 2010 = every year from then on
+ *   L   : blank = solar calendar; anything else (L / LR ...) = lunar, not shown by mbbsd
+ * Returns the number of valid lines; the first solar line that matches the
+ * date in tm is copied to out (cut at a whole Big5 character) and *found = 1.
+ */
+static int
+specialday_scan(const char *fpath, const struct tm *tm, char *out, int outsz,
+		int *found)
+{
+    FILE *fp;
+    char line[256], *f[5], *p;
+    int nvalid = 0, nf, i, year = tm->tm_year + 1900;
+
+    *found = 0;
+    out[0] = 0;
+    if ((fp = fopen(fpath, "r")) == NULL)
+	return 0;
+    while (fgets(line, sizeof(line), fp)) {
+	int yok, mm, dd, y;
+	char *name, *ys;
+
+	for (p = line; *p == ' ' || *p == '\t'; p++);
+	if (*p == '#' || *p == '\r' || *p == '\n' || *p == 0)
+	    continue;
+	nf = 0;
+	f[nf++] = p;
+	while (nf < 5 && (p = strchr(f[nf - 1], ',')) != NULL) {
+	    *p++ = 0;
+	    f[nf++] = p;
+	}
+	if (nf < 4)
+	    continue;
+	for (i = 0; i < nf; i++) {
+	    char *s = f[i], *e;
+	    while (*s == ' ' || *s == '\t')
+		s++;
+	    e = s + strlen(s);
+	    while (e > s && (e[-1] == ' ' || e[-1] == '\t' ||
+			     e[-1] == '\r' || e[-1] == '\n'))
+		*--e = 0;
+	    f[i] = s;
+	}
+	name = f[0];
+	ys = f[1];
+	if (!*name)
+	    continue;
+	if (strcmp(ys, "*") == 0)
+	    yok = 1;
+	else if (ys[0] == '(' && isdigit((unsigned char)ys[1]) &&
+		 (y = atoi(ys + 1)) > 0 && strchr(ys, ')'))
+	    yok = (y == year);
+	else if (isdigit((unsigned char)ys[0]) && (y = atoi(ys)) > 0)
+	    yok = (y <= year);
+	else
+	    continue;
+	if (!isdigit((unsigned char)f[2][0]) || !isdigit((unsigned char)f[3][0]))
+	    continue;
+	mm = atoi(f[2]);
+	dd = atoi(f[3]);
+	if (mm < 1 || mm > 12 || dd < 1 || dd > 31)
+	    continue;
+	nvalid++;
+	if (nf >= 5 && f[4][0])		/* lunar: not supported for display */
+	    continue;
+	if (!*found && yok && mm == tm->tm_mon + 1 && dd == tm->tm_mday) {
+	    int n = 0;
+	    while (name[n] && n < outsz - 1) {
+		int w = ((unsigned char)name[n] >= 0x80 && name[n + 1]) ? 2 : 1;
+		if (n + w > outsz - 1)
+		    break;
+		n += w;
+	    }
+	    memcpy(out, name, n);
+	    out[n] = 0;
+	    *found = 1;
+	}
+    }
+    fclose(fp);
+    return nvalid;
+}
+
+/*
+ * Text for the purple area of the main-menu status line.
+ *   NULL                -> no .specialday: caller shows SHM->today_is
+ *   name of today's day -> first matching line
+ *   unset-day text      -> file exists but nothing matches today
+ */
+const char *
+specialday_today(void)
+{
+    static char name[15];
+    static int state = 0;
+    struct tm tm;
+    int key, found;
+    char fpath[PATHLEN];
+
+    if (!cuser.userid[0] || strcmp(cuser.userid, STR_GUEST) == 0)
+	return NULL;
+    localtime4_r(&now, &tm);
+    key = (tm.tm_year + 1900) * 400 + tm.tm_yday;
+    if (key != specialday_cache_key) {
+	setuserfile(fpath, FN_SPECIALDAY);
+	if (specialday_scan(fpath, &tm, name, sizeof(name), &found) == 0)
+	    state = 0;
+	else
+	    state = found ? 2 : 1;
+	specialday_cache_key = key;
+    }
+    if (state == 0)
+	return NULL;
+    return state == 1 ? "[未設定節日]" : name;
+}
+
+static const char specialday_sample[] =
+    "#節日名, YYYY, MM, DD, L\n"
+    "#YYYY 填 * 每年, (2026) 只有那年, 2010 從那年起每年\n"
+    "#L 欄: L 農曆, LR 農曆閏月, 不填是國曆\n"
+    "世界人權日, *, 12, 10\n";
+
+int
+u_specialday(void)
+{
+    char fpath[PATHLEN], name[15];
+    int existed, aborted, found, nvalid;
+    struct tm tm;
+
+    setuserfile(fpath, FN_SPECIALDAY);
+    existed = dashf(fpath);
+    if (!existed) {
+	FILE *fp = fopen(fpath, "w");
+	if (fp) {
+	    fputs(specialday_sample, fp);
+	    fclose(fp);
+	}
+    }
+    setutmpmode(EDITPLAN);
+    aborted = veditfile(fpath);
+    if (aborted == EDIT_ABORTED) {
+	if (!existed)
+	    unlink(fpath);
+    } else {
+	localtime4_r(&now, &tm);
+	nvalid = specialday_scan(fpath, &tm, name, sizeof(name), &found);
+	if (nvalid == 0) {
+	    unlink(fpath);
+	    vmsg("沒有節日資料，檔案已刪除");
+	} else
+	    vmsg("特別節日更新完畢");
+    }
+    specialday_cache_key = -1;
+    return 0;
+}
+
 /* 列出所有註冊使用者 */
 struct ListAllUsetCtx {
     int usercounter;

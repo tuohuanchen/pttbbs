@@ -298,7 +298,9 @@ out:
 static int
 update_holiday_list(struct tm *ptime)
 {
+#if 0 /* global holiday (etc/feast) disabled: personal .specialday is used instead */
     const char wday_str[] = "UMTWRFS";
+#endif
     char buf[256];
     int i = 0;
     FILE *fp, *fp1;
@@ -306,6 +308,7 @@ update_holiday_list(struct tm *ptime)
     if ((fp1 = fopen("etc/today_is", "w")) == NULL)
 	return 1;
 
+#if 0 /* global holiday (etc/feast) disabled: personal .specialday is used instead */
     if ((fp = fopen("etc/feast", "r")) == NULL)
 	goto none;
 
@@ -342,6 +345,7 @@ update_holiday_list(struct tm *ptime)
     fclose(fp);
 
 none:
+#endif
     if (i > 0)
 	goto out;
 
