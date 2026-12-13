@@ -776,6 +776,7 @@ int u_birthday(void);
 int u_specialday(void);
 const char *specialday_today(void);
 int u_editsig(void);
+int u_familysheep(void);
 int u_cloak(void);
 int u_list(void);
 

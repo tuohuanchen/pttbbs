@@ -1314,6 +1314,206 @@ u_info(void)
     return 0;
 }
 
+/* ---- .familysheep : family sheep status/position for MtBBFamily ---- */
+#define FN_FAMILYSHEEP	".familysheep"
+
+typedef struct {
+    int  nlist;		/* names on the readable list (@ lines) */
+    int  viewer_ok;	/* viewer is the owner or is on the list */
+    int  found;		/* the owner's own line was found */
+    char sheep[16];	/* who: papa sheep, mama sheep ... */
+    char state[32];	/* what: sleeping ... */
+    char lat[16];	/* latitude, 400 m grid written by the app */
+    char lon[16];	/* longitude */
+    int  haspos;	/* latitude and longitude are both filled in */
+} familysheep_t;
+
+static char *
+fs_trim(char *s)
+{
+    char *e;
+
+    while (*s == ' ' || *s == '\t')
+	s++;
+    e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' ||
+		     e[-1] == '\r' || e[-1] == '\n'))
+	*--e = 0;
+    return s;
+}
+
+/* copy src to dst, cut at a whole Big5 character, control codes become blanks */
+static void
+fs_copy(char *dst, const char *src, int dstsz)
+{
+    int n = 0;
+
+    while (src[n] && n < dstsz - 1) {
+	int w = ((unsigned char)src[n] >= 0x80 && src[n + 1]) ? 2 : 1;
+
+	if (n + w > dstsz - 1)
+	    break;
+	if (w == 1 && (unsigned char)src[n] < 0x20)
+	    dst[n] = ' ';
+	else {
+	    dst[n] = src[n];
+	    if (w == 2)
+		dst[n + 1] = src[n + 1];
+	}
+	n += w;
+    }
+    dst[n] = 0;
+}
+
+/*
+ * File layout (one line per purpose, '#' lines are comments):
+ *   @Sean, Amy                       readable list: who may see my sheep
+ *   Ricas, SheepName, State, Lat, Lon   only the line whose first field is
+ *                                    the owner's own id counts
+ * viewer may be NULL (only the owner's own data is wanted).
+ */
+static void
+familysheep_scan(const char *fpath, const char *owner, const char *viewer,
+		 familysheep_t *r)
+{
+    FILE *fp;
+    char line[256];
+
+    memset(r, 0, sizeof(*r));
+    if (viewer && strcasecmp(viewer, owner) == 0)
+	r->viewer_ok = 1;
+    if ((fp = fopen(fpath, "r")) == NULL)
+	return;
+    while (fgets(line, sizeof(line), fp)) {
+	char *p = fs_trim(line), *f[5], *q, *tok, *c;
+	int nf, i;
+
+	if (*p == '#' || !*p)
+	    continue;
+	if (*p == '@') {
+	    for (tok = p + 1; tok; tok = c) {
+		char *name;
+
+		c = strchr(tok, ',');
+		if (c)
+		    *c++ = 0;
+		name = fs_trim(tok);
+		if (*name == '@')
+		    name = fs_trim(name + 1);
+		if (!*name)
+		    continue;
+		r->nlist++;
+		if (viewer && strcasecmp(name, viewer) == 0)
+		    r->viewer_ok = 1;
+	    }
+	    continue;
+	}
+	if (r->found)
+	    continue;
+	nf = 0;
+	f[nf++] = p;
+	while (nf < 5 && (q = strchr(f[nf - 1], ',')) != NULL) {
+	    *q++ = 0;
+	    f[nf++] = q;
+	}
+	for (i = 0; i < nf; i++)
+	    f[i] = fs_trim(f[i]);
+	if (strcasecmp(f[0], owner) != 0)
+	    continue;
+	r->found = 1;
+	if (nf > 1)
+	    fs_copy(r->sheep, f[1], sizeof(r->sheep));
+	if (nf > 2)
+	    fs_copy(r->state, f[2], sizeof(r->state));
+	if (nf > 4) {
+	    fs_copy(r->lat, f[3], sizeof(r->lat));
+	    fs_copy(r->lon, f[4], sizeof(r->lon));
+	}
+	r->haspos = (r->lat[0] && r->lon[0]);
+    }
+    fclose(fp);
+}
+
+/*
+ * One line for the query-user screen, printed at the cursor.
+ * Only the owner and the accounts on the owner's readable list see it;
+ * everybody else sees nothing (not even that the file exists).
+ * Returns 1 if a line was printed.
+ */
+static int
+familysheep_show(const char *uid)
+{
+    char fpath[PATHLEN];
+    familysheep_t r;
+    struct stat st;
+    struct tm tm;
+    time4_t t;
+
+    if (!cuser.userid[0] || strcmp(cuser.userid, STR_GUEST) == 0)
+	return 0;
+    sethomefile(fpath, uid, FN_FAMILYSHEEP);
+    familysheep_scan(fpath, uid, cuser.userid, &r);
+    if (!r.viewer_ok || !r.found || (!r.sheep[0] && !r.state[0]))
+	return 0;
+    if (stat(fpath, &st) < 0)
+	return 0;
+    t = (time4_t)st.st_mtime;
+    localtime4_r(&t, &tm);
+    prints("%s %s%s%s (%d/%d %d:%02d 更新)", uid, r.sheep,
+	   (r.sheep[0] && r.state[0]) ? "‧" : "", r.state,
+	   tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
+    if (r.haspos)
+	prints(" %s, %s", r.lat, r.lon);
+    if (now - t > 3600)
+	prints(" " ANSI_COLOR(31) "（久未更新）" ANSI_RESET);
+    outs("\n");
+    return 1;
+}
+
+int
+u_familysheep(void)
+{
+    char fpath[PATHLEN];
+    int created = 0, aborted;
+    familysheep_t r;
+
+    setuserfile(fpath, FN_FAMILYSHEEP);
+
+    if (dashs(fpath) <= 0) {
+	FILE *fp = fopen(fpath, "w");
+
+	if (!fp) {
+	    vmsg("無法建立羊動態檔");
+	    return 0;
+	}
+	fprintf(fp, "#可讀名單 (帳號用逗號隔開; 列進來的人看得到你的狀態和位置)\n@\n#帳號, 羊, 狀態, 緯度, 經度 (羊: 爸爸羊 媽媽羊 寶寶羊 阿公羊 阿嬤羊; 位置可不填)\n%s, 爸爸羊, ",
+		cuser.userid);
+	fclose(fp);
+	created = 1;
+	/* cursor: end of file (Ctrl-T stops at line start), then end of line (Ctrl-E) */
+	vkey_inject("\x14\x05", 2);
+    }
+
+    setutmpmode(EDITPLAN);
+    aborted = veditfile(fpath);
+
+    if (aborted == EDIT_ABORTED) {
+	if (created)
+	    unlink(fpath);
+	return 0;
+    }
+
+    /* keep the file if there is a state for myself or a readable list */
+    familysheep_scan(fpath, cuser.userid, NULL, &r);
+    if (r.nlist == 0 && !(r.found && r.state[0])) {
+	unlink(fpath);
+	vmsg("沒有狀態也沒有可讀名單，已刪除羊動態檔");
+    } else {
+	vmsg("羊動態更新完畢");
+    }
+    return 0;
+}
+
 void
 showplans_userec(userec_t *user)
 {
@@ -1378,9 +1578,20 @@ showplans_userec(userec_t *user)
     }
 #endif /* defined(CHESSCOUNTRY) */
 
-    sethomefile(genbuf, user->userid, fn_plans);
-    if (!show_file(genbuf, 7, MAX_QUERYLINES, SHOWFILE_ALLOW_COLOR))
-        prints("《個人名片》%s 目前沒有名片\n", user->userid);
+    {
+        int y = 7, lines = MAX_QUERYLINES;
+
+        /* milktea: family sheep line above the name card */
+        move(y, 0);
+        clrtoeol();
+        if (familysheep_show(user->userid)) {
+            y++;
+            lines--;
+        }
+        sethomefile(genbuf, user->userid, fn_plans);
+        if (!show_file(genbuf, y, lines, SHOWFILE_ALLOW_COLOR))
+            prints("《個人名片》%s 目前沒有名片\n", user->userid);
+    }
 }
 
 void

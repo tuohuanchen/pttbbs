@@ -793,6 +793,7 @@ static int u_view_security()
 static const commands_t myfilelist[] = {
     {u_editplan,    PERM_LOGINOK,   "QueryEdit     ½s¿è¦W¤ùÀÉ"},
     {u_editsig,	    PERM_LOGINOK,   "Signature     ½s¿èÃ±¦WÀÉ"},
+    {u_familysheep, PERM_LOGINOK,   "FamilySheep   ½s¿è¦Ï°ÊºA"},
     {NULL, 0, NULL}
 };
 
