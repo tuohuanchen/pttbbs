@@ -1035,9 +1035,9 @@ uinfo_query(const char *orig_uid, int adminmode, int unum)
 	if (adminmode)
 	{
             FILE *fp;
-	    char  witness[3][IDLEN+1], title[100];
+	    char  witness[1][IDLEN+1], title[100];
 	    int uid;
-	    for (i = 0; i < 3; i++) {
+	    for (i = 0; i < 1; i++) {
 		if (!getdata(y + i, 0, "請輸入協助證明之使用者：",
 			     witness[i], sizeof(witness[i]), DOECHO)) {
 		    outs("\n不輸入則無法更改\n");
@@ -1053,17 +1053,18 @@ uinfo_query(const char *orig_uid, int adminmode, int unum)
                     if (!(atuser.userlevel & PERM_LOGINOK)) {
                         outs("\n使用者未通過認證，請重新輸入。\n");
                         i--;
-                    } else if (atuser.numlogindays < 6*30) {
-			outs("\n" STR_LOGINDAYS "未超過 180，請重新輸入\n");
+                    } else if (atuser.numlogindays < 30) {
+			outs("\n" STR_LOGINDAYS "未超過 30，請重新輸入\n");
 			i--;
 		    }
-		    // Adjust upper or lower case
-                    strlcpy(witness[i], atuser.userid, sizeof(witness[i]));
+		    else
+			// Adjust upper or lower case
+			strlcpy(witness[i], atuser.userid, sizeof(witness[i]));
 		}
 	    }
-	    y += 3;
+	    y += 1;
 
-	    if (i < 3 || fail > 0 || vans(msg_sure_ny) != 'y')
+	    if (i < 1 || fail > 0 || vans(msg_sure_ny) != 'y')
 	    {
 		fail++;
 		break;
@@ -1081,13 +1082,13 @@ uinfo_query(const char *orig_uid, int adminmode, int unum)
 	    }
 
 	    fprintf(fp, "%s 要求密碼重設:\n"
-		    "見證人為 %s, %s, %s",
-		    x.userid, witness[0], witness[1], witness[2] );
+		    "見證人為 %s",
+		    x.userid, witness[0] );
 	    fclose(fp);
 
 	    post_file(BN_SECURITY, title, "etc/updatepwd.log", "[系統安全局]");
 	    mail_id(x.userid, title, "etc/updatepwd.log", cuser.userid);
-	    for(i=0; i<3; i++)
+	    for(i=0; i<1; i++)
 	    {
 		mail_id(witness[i], title, "etc/updatepwd.log", cuser.userid);
 	    }
