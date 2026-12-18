@@ -1468,6 +1468,19 @@ familysheep_scan(const char *fpath, const char *owner, const char *viewer,
 }
 
 /*
+ * milktea 2026-12-18: "!" lines written by the MtBBFamily App for hearts:
+ *   !Sean, 2026-12-18 21:05, 送愛心, *, *, off, 給=Ricas,
+ *   !Ricas,2026-12-18 21:08,愛心回條,*,*,off,給=Sean,21:05+2+3 謝謝你
+ * They are shown as their own rows and do not take the places of reports.
+ */
+static int
+fs_is_heart(const char *why)
+{
+    return strncmp(why, "送愛心", 6) == 0 ||
+	   strncmp(why, "愛心回條", 8) == 0;
+}
+
+/*
  * milktea 2026-12-14: report lines (通報單), shown only to the accounts the child chose:
  *   !Sean, 2026-12-14 13:49, 通報被媽媽羊欺負, 25.0300, 121.4660, on, 給=Ricas, 備註
  * The newest (up to maxl) lines whose 給= names the viewer are printed; nobody else sees them.
@@ -1475,19 +1488,19 @@ familysheep_scan(const char *fpath, const char *owner, const char *viewer,
  */
 #define FS_GIVE "給="
 static int
-familysheep_reports(const char *fpath, const char *owner, const char *viewer, int maxl)
+familysheep_reports(const char *fpath, const char *owner, const char *viewer, int maxl, int hearts)
 {
     FILE *fp;
     char line[256];
     struct {
 	long long st;
-	char when[20], why[64], lat[16], lon[16];
+	char when[20], why[64], lat[16], lon[16], note[48];
 	int off;
-    } rr[3];
+    } rr[4];
     int n = 0, i, j;
 
-    if (maxl > 3)
-	maxl = 3;
+    if (maxl > 4)
+	maxl = 4;
     if (maxl <= 0 || (fp = fopen(fpath, "r")) == NULL)
 	return 0;
     while (fgets(line, sizeof(line), fp)) {
@@ -1507,6 +1520,10 @@ familysheep_reports(const char *fpath, const char *owner, const char *viewer, in
 	if (nf < 7 || strcasecmp(f[0], owner) != 0)
 	    continue;
 	if (strncmp(f[6], FS_GIVE, strlen(FS_GIVE)) != 0)
+	    continue;
+	/* milktea 2026-12-18: hearts (and their receipts) are counted apart from the reports,
+	 * so they never push a child's real report off the screen */
+	if (fs_is_heart(f[2]) != hearts)
 	    continue;
 	strlcpy(buf, f[6] + strlen(FS_GIVE), sizeof(buf));
 	for (tok = strtok_r(buf, " ;/", &save); tok; tok = strtok_r(NULL, " ;/", &save))
@@ -1533,9 +1550,17 @@ familysheep_reports(const char *fpath, const char *owner, const char *viewer, in
 	    fs_copy(rr[i].lon, f[4], sizeof(rr[i].lon));
 	}
 	rr[i].off = (strcasecmp(f[5], "off") == 0);
+	rr[i].note[0] = 0;
+	if (hearts && nf >= 8)
+	    fs_copy(rr[i].note, f[7], sizeof(rr[i].note));
     }
     fclose(fp);
     for (i = 0; i < n; i++) {
+	if (hearts) {
+	    prints("【愛心】%s %s%s%s\n", rr[i].when, rr[i].why,
+		   rr[i].note[0] ? " " : "", rr[i].note);
+	    continue;
+	}
 	prints("【通報單】%s %s", rr[i].when, rr[i].why);
 	if (rr[i].off)
 	    outs(" 位置關閉");
@@ -1624,7 +1649,9 @@ familysheep_show(const char *uid)
 	prints(" " ANSI_COLOR(31) "（久未更新）" ANSI_RESET);
     outs("\n");
     /* report lines for this viewer only (the child chose who may see them) */
-    k = familysheep_reports(fpath, uid, cuser.userid, 3);
+    k = familysheep_reports(fpath, uid, cuser.userid, 3, 0);
+    /* hearts and heart receipts for this viewer (MtBBFamily, 2026-12-18) */
+    k += familysheep_reports(fpath, uid, cuser.userid, 4, 1);
     /* family tree lines, for everyone on the readable list */
     return 1 + k + familysheep_tree(fpath, 2);
 }
