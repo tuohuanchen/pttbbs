@@ -1327,7 +1327,26 @@ typedef struct {
     char lat[16];	/* latitude, 400 m grid written by the app */
     char lon[16];	/* longitude */
     int  haspos;	/* latitude and longitude are both filled in */
+    int  posoff;	/* the newest line says "off": show only 位置關閉 */
+    long long stamp;	/* time of the chosen line, YYYYMMDDHHMM; 0 = no time field (old format) */
+    int  tmv[5];	/* year, month, day, hour, minute of the chosen line */
 } familysheep_t;
+
+/* "2026-12-14 13:34" (or 2026/12/14 13:34) -> 202612141334; 0 if it is not a time */
+static long long
+fs_stamp(const char *s, int *v)
+{
+    int y, mo, d, h, mi;
+
+    if (sscanf(s, "%d%*[-/]%d%*[-/]%d %d:%d", &y, &mo, &d, &h, &mi) != 5)
+	return 0;
+    if (y < 2000 || mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 || mi > 59)
+	return 0;
+    if (v) {
+	v[0] = y; v[1] = mo; v[2] = d; v[3] = h; v[4] = mi;
+    }
+    return ((((long long)y * 100 + mo) * 100 + d) * 100 + h) * 100 + mi;
+}
 
 static char *
 fs_trim(char *s)
@@ -1386,8 +1405,9 @@ familysheep_scan(const char *fpath, const char *owner, const char *viewer,
     if ((fp = fopen(fpath, "r")) == NULL)
 	return;
     while (fgets(line, sizeof(line), fp)) {
-	char *p = fs_trim(line), *f[5], *q, *tok, *c;
-	int nf, i;
+	char *p = fs_trim(line), *f[7], *q, *tok, *c;
+	int nf, i, v[5] = {0};
+	long long stamp;
 
 	if (*p == '#' || !*p)
 	    continue;
@@ -1409,11 +1429,9 @@ familysheep_scan(const char *fpath, const char *owner, const char *viewer,
 	    }
 	    continue;
 	}
-	if (r->found)
-	    continue;
 	nf = 0;
 	f[nf++] = p;
-	while (nf < 5 && (q = strchr(f[nf - 1], ',')) != NULL) {
+	while (nf < 7 && (q = strchr(f[nf - 1], ',')) != NULL) {
 	    *q++ = 0;
 	    f[nf++] = q;
 	}
@@ -1421,18 +1439,144 @@ familysheep_scan(const char *fpath, const char *owner, const char *viewer,
 	    f[i] = fs_trim(f[i]);
 	if (strcasecmp(f[0], owner) != 0)
 	    continue;
+	/*
+	 * milktea 2026-12-14: one line per record, with time and on/off:
+	 *   Ricas, 爸爸羊, 工作中, *, *, 2026-12-14 13:40, off
+	 *   Ricas, 爸爸羊, 工作中, 25.0300, 121.4660, 2026-12-14 13:20, on
+	 * the line with the newest time wins; "*" means no position.
+	 * Lines without a time (old format) count as the oldest; among equal times the later line wins.
+	 */
+	stamp = (nf > 5) ? fs_stamp(f[5], v) : 0;
+	if (r->found && stamp < r->stamp)
+	    continue;
 	r->found = 1;
+	r->stamp = stamp;
+	memcpy(r->tmv, v, sizeof(r->tmv));
+	r->sheep[0] = r->state[0] = r->lat[0] = r->lon[0] = 0;
 	if (nf > 1)
 	    fs_copy(r->sheep, f[1], sizeof(r->sheep));
 	if (nf > 2)
 	    fs_copy(r->state, f[2], sizeof(r->state));
-	if (nf > 4) {
+	if (nf > 4 && strcmp(f[3], "*") != 0 && strcmp(f[4], "*") != 0) {
 	    fs_copy(r->lat, f[3], sizeof(r->lat));
 	    fs_copy(r->lon, f[4], sizeof(r->lon));
 	}
 	r->haspos = (r->lat[0] && r->lon[0]);
+	r->posoff = (nf > 6 && strcasecmp(f[6], "off") == 0);
     }
     fclose(fp);
+}
+
+/*
+ * milktea 2026-12-14: report lines (通報單), shown only to the accounts the child chose:
+ *   !Sean, 2026-12-14 13:49, 通報被媽媽羊欺負, 25.0300, 121.4660, on, 給=Ricas, 備註
+ * The newest (up to maxl) lines whose 給= names the viewer are printed; nobody else sees them.
+ * Returns how many lines were printed.
+ */
+#define FS_GIVE "給="
+static int
+familysheep_reports(const char *fpath, const char *owner, const char *viewer, int maxl)
+{
+    FILE *fp;
+    char line[256];
+    struct {
+	long long st;
+	char when[20], why[64], lat[16], lon[16];
+	int off;
+    } rr[3];
+    int n = 0, i, j;
+
+    if (maxl > 3)
+	maxl = 3;
+    if (maxl <= 0 || (fp = fopen(fpath, "r")) == NULL)
+	return 0;
+    while (fgets(line, sizeof(line), fp)) {
+	char *p = fs_trim(line), *f[8], *q, *tok, *save = NULL, buf[128];
+	int nf = 0, ok = 0;
+	long long st;
+
+	if (*p != '!')
+	    continue;
+	f[nf++] = p + 1;
+	while (nf < 8 && (q = strchr(f[nf - 1], ',')) != NULL) {
+	    *q++ = 0;
+	    f[nf++] = q;
+	}
+	for (i = 0; i < nf; i++)
+	    f[i] = fs_trim(f[i]);
+	if (nf < 7 || strcasecmp(f[0], owner) != 0)
+	    continue;
+	if (strncmp(f[6], FS_GIVE, strlen(FS_GIVE)) != 0)
+	    continue;
+	strlcpy(buf, f[6] + strlen(FS_GIVE), sizeof(buf));
+	for (tok = strtok_r(buf, " ;/", &save); tok; tok = strtok_r(NULL, " ;/", &save))
+	    if (strcasecmp(tok, viewer) == 0)
+		ok = 1;
+	if (!ok)
+	    continue;
+	st = fs_stamp(f[1], NULL);
+	/* keep the newest maxl, newest first */
+	for (i = 0; i < n && rr[i].st >= st; i++)
+	    ;
+	if (i >= maxl)
+	    continue;
+	if (n < maxl)
+	    n++;
+	for (j = n - 1; j > i; j--)
+	    rr[j] = rr[j - 1];
+	rr[i].st = st;
+	fs_copy(rr[i].when, f[1], sizeof(rr[i].when));
+	fs_copy(rr[i].why, f[2], sizeof(rr[i].why));
+	rr[i].lat[0] = rr[i].lon[0] = 0;
+	if (strcmp(f[3], "*") != 0 && strcmp(f[4], "*") != 0) {
+	    fs_copy(rr[i].lat, f[3], sizeof(rr[i].lat));
+	    fs_copy(rr[i].lon, f[4], sizeof(rr[i].lon));
+	}
+	rr[i].off = (strcasecmp(f[5], "off") == 0);
+    }
+    fclose(fp);
+    for (i = 0; i < n; i++) {
+	prints("【通報單】%s %s", rr[i].when, rr[i].why);
+	if (rr[i].off)
+	    outs(" 位置關閉");
+	else if (rr[i].lat[0] && rr[i].lon[0])
+	    prints(" %s, %s", rr[i].lat, rr[i].lon);
+	outs("\n");
+    }
+    return n;
+}
+
+/*
+ * milktea 2026-12-18: family tree lines written by the MtBBFamily App:
+ *   #tree ricas:P Sean:C jenyang:G ricas>Sean jenyang>ricas
+ * (P=爸爸羊 M=媽媽羊 C=寶寶羊 A=阿公羊 G=阿嬤羊; a>b = a is the parent of b)
+ * Shown to the readers on the list, so each App can compare the tree on BBS with its own
+ * and notice who joined the family. Returns how many lines were printed.
+ */
+static int
+familysheep_tree(const char *fpath, int maxl)
+{
+    FILE *fp;
+    char line[256];
+    int n = 0;
+
+    if (maxl <= 0 || (fp = fopen(fpath, "r")) == NULL)
+	return 0;
+    while (n < maxl && fgets(line, sizeof(line), fp)) {
+	char *p = fs_trim(line);
+
+	if (strncmp(p, "#tree ", 6) != 0)
+	    continue;
+	p = fs_trim(p + 6);
+	if (!*p)
+	    continue;
+	if (strlen(p) > 66)
+	    p[66] = 0;
+	prints("【家庭樹】%s\n", p);
+	n++;
+    }
+    fclose(fp);
+    return n;
 }
 
 /*
@@ -1446,6 +1590,7 @@ familysheep_show(const char *uid)
 {
     char fpath[PATHLEN];
     familysheep_t r;
+    int k;
     struct stat st;
     struct tm tm;
     time4_t t;
@@ -1458,17 +1603,30 @@ familysheep_show(const char *uid)
 	return 0;
     if (stat(fpath, &st) < 0)
 	return 0;
-    t = (time4_t)st.st_mtime;
-    localtime4_r(&t, &tm);
+    if (r.stamp) {
+	/* the time written in the newest line */
+	memset(&tm, 0, sizeof(tm));
+	tm.tm_year = r.tmv[0] - 1900; tm.tm_mon = r.tmv[1] - 1; tm.tm_mday = r.tmv[2];
+	tm.tm_hour = r.tmv[3]; tm.tm_min = r.tmv[4]; tm.tm_isdst = -1;
+	t = (time4_t)mktime(&tm);
+    } else {
+	t = (time4_t)st.st_mtime;
+	localtime4_r(&t, &tm);
+    }
     prints("%s %s%s%s (%d/%d %d:%02d 更新)", uid, r.sheep,
 	   (r.sheep[0] && r.state[0]) ? "‧" : "", r.state,
 	   tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
-    if (r.haspos)
+    if (r.posoff)
+	outs(" 位置關閉");
+    else if (r.haspos)
 	prints(" %s, %s", r.lat, r.lon);
     if (now - t > 3600)
 	prints(" " ANSI_COLOR(31) "（久未更新）" ANSI_RESET);
     outs("\n");
-    return 1;
+    /* report lines for this viewer only (the child chose who may see them) */
+    k = familysheep_reports(fpath, uid, cuser.userid, 3);
+    /* family tree lines, for everyone on the readable list */
+    return 1 + k + familysheep_tree(fpath, 2);
 }
 
 int
@@ -1487,7 +1645,7 @@ u_familysheep(void)
 	    vmsg("無法建立羊動態檔");
 	    return 0;
 	}
-	fprintf(fp, "#可讀名單 (帳號用逗號隔開; 列進來的人看得到你的狀態和位置)\n@\n#帳號, 羊, 狀態, 緯度, 經度 (羊: 爸爸羊 媽媽羊 寶寶羊 阿公羊 阿嬤羊; 位置可不填)\n%s, 爸爸羊, ",
+	fprintf(fp, "#可讀名單 (帳號用逗號隔開; 列進來的人看得到你的狀態和位置)\n@\n#帳號, 羊, 狀態, 緯度, 經度 (羊: 爸爸羊 媽媽羊 寶寶羊 阿公羊 阿嬤羊; 位置可不填)\n#後面可再加 時間, on/off: 讀時間最新那一行; off＝位置關閉(座標填 *)\n# #tree 開頭的行是 App 自動寫的家庭樹, 名單上的家人看得到\n%s, 爸爸羊, ",
 		cuser.userid);
 	fclose(fp);
 	created = 1;
@@ -1583,11 +1741,13 @@ showplans_userec(userec_t *user)
         int y = 7, lines = MAX_QUERYLINES;
 
         /* milktea: family sheep line above the name card */
+        int k;
+
         move(y, 0);
         clrtoeol();
-        if (familysheep_show(user->userid)) {
-            y++;
-            lines--;
+        if ((k = familysheep_show(user->userid)) > 0) {
+            y += k;
+            lines -= k;
         }
         sethomefile(genbuf, user->userid, fn_plans);
         if (!show_file(genbuf, y, lines, SHOWFILE_ALLOW_COLOR))
